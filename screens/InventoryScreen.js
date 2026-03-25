@@ -22,6 +22,8 @@ import { getAllProducts, createProduct, updateProduct, addStock, getProductByBar
 import { getSettings } from '../db/settings';
 import { scheduleExpiryNotifications, getExpiryAlertData } from '../utils/notifications';
 import BarcodeScanner from '../components/BarcodeScanner';
+import EmptyState from '../components/EmptyState';
+import FadeInView from '../components/FadeInView';
 
 export default function InventoryScreen() {
     const [products, setProducts] = useState([]);
@@ -439,11 +441,13 @@ export default function InventoryScreen() {
                     <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} colors={[COLORS.primary]} />
                 }
                 ListEmptyComponent={
-                    <View style={styles.emptyContainer}>
-                        <Ionicons name="cube-outline" size={64} color={COLORS.textTertiary} />
-                        <Text style={styles.emptyTitle}>No Products Yet</Text>
-                        <Text style={styles.emptyText}>Tap the scan button to add your first product</Text>
-                    </View>
+                    <EmptyState
+                        icon="cube-outline"
+                        title="No Products Yet"
+                        subtitle="Tap the scan button to add your first product"
+                        actionLabel="Scan Product"
+                        onAction={() => setShowScanner(true)}
+                    />
                 }
             />
 
