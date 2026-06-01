@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "RetailScanPro",
+    "name": "RetailScan Pro",
     "slug": "RetailScanPro",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,20 +10,45 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#6366F1"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "RetailScan Pro needs camera access to scan product barcodes for inventory and billing."
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#6366F1"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "package": "com.retailscanpro.app"
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-sqlite",
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "RetailScan Pro needs camera access to scan product barcodes."
+        }
+      ],
+      "expo-font",
+      "expo-notifications"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c9c76373-9f5f-460a-9731-7d4ecf99be5b"
+      }
     }
   }
 }

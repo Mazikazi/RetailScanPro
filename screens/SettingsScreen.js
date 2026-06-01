@@ -8,14 +8,18 @@ import {
     TouchableOpacity,
     ScrollView,
     Alert,
+    Modal,
+    FlatList,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
+import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONT_SIZE, FONT_WEIGHT, BORDER_RADIUS, SHADOWS } from '../constants/theme';
 import { getSettings, saveSettings } from '../db/settings';
-import { getTransactions, getTodayRevenue, getOverallAnalytics, getDailyAnalytics, getMonthlyAnalytics } from '../db/transactions';
+import { getOverallAnalytics } from '../db/transactions';
 import { getProductCount } from '../db/products';
+import { getAllCategories, deleteCategory } from '../db/categories';
 
 // ── Helpers ──
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -39,28 +43,25 @@ function formatDayLabel(dateStr) {
 }
 
 export default function SettingsScreen() {
+    const navigation = useNavigation();
+
     // Store settings state
     const [storeName, setStoreName] = useState('');
     const [upiId, setUpiId] = useState('');
     const [expiryAlertDays, setExpiryAlertDays] = useState('30');
+    const [lowStockAlertQty, setLowStockAlertQty] = useState('10');
     const [newPin, setNewPin] = useState('');
     const [confirmPin, setConfirmPin] = useState('');
     const [editing, setEditing] = useState(false);
     const [saving, setSaving] = useState(false);
 
-    // Analytics state
+    // Analytics state (Hero only)
     const [overall, setOverall] = useState(null);
-    const [todayStats, setTodayStats] = useState({ revenue: 0, count: 0 });
-    const [todayProfit, setTodayProfit] = useState(0);
-    const [daily, setDaily] = useState([]);
-    const [monthly, setMonthly] = useState([]);
     const [productCount, setProductCount] = useState(0);
 
-    // Collapsible sections
-    const [showDaily, setShowDaily] = useState(false);
-    const [showMonthly, setShowMonthly] = useState(false);
-    const [showTransactions, setShowTransactions] = useState(false);
-    const [transactions, setTransactions] = useState([]);
+    // Category Management
+    const [showCategoryModal, setShowCategoryModal] = useState(false);
+    const [categoriesList, setCategoriesList] = useState([]);
 
     const loadData = useCallback(async () => {
         try {
@@ -70,29 +71,17 @@ export default function SettingsScreen() {
                 setStoreName(settings.store_name || '');
                 setUpiId(settings.upi_id || '');
                 setExpiryAlertDays(String(settings.expiry_alert_days || 30));
+                setLowStockAlertQty(String(settings.low_stock_alert_qty ?? 10));
             }
 
-            // Analytics
-            const [overallData, todayData, dailyData, monthlyData, pCount, txns] = await Promise.all([
+            // Analytics (Hero only)
+            const [overallData, pCount] = await Promise.all([
                 getOverallAnalytics(),
-                getTodayRevenue(),
-                getDailyAnalytics(7),
-                getMonthlyAnalytics(6),
                 getProductCount(),
-                getTransactions(20),
             ]);
 
             setOverall(overallData);
-            setTodayStats(todayData);
-            setDaily(dailyData);
-            setMonthly(monthlyData);
             setProductCount(pCount);
-            setTransactions(txns);
-
-            // Today's profit from daily data
-            const today = new Date().toISOString().split('T')[0];
-            const todayRow = dailyData.find(d => d.day === today);
-            setTodayProfit(todayRow ? todayRow.profit : 0);
         } catch (err) {
             console.error('Load settings/analytics error:', err);
         }
@@ -125,6 +114,7 @@ export default function SettingsScreen() {
                 upi_id: upiId.trim() || null,
                 manager_pin: newPin || undefined,
                 expiry_alert_days: parseInt(expiryAlertDays) || 30,
+                low_stock_alert_qty: parseInt(lowStockAlertQty) ?? 10,
             });
             Alert.alert('Saved', 'Settings updated successfully');
             setEditing(false);
@@ -137,33 +127,38 @@ export default function SettingsScreen() {
         }
     };
 
-    const renderTransaction = (item) => {
-        const date = new Date(item.created_at);
-        return (
-            <View key={item.id} style={styles.txnCard}>
-                <View style={styles.txnLeft}>
-                    <Text style={styles.txnId}>#{item.id.substring(0, 8).toUpperCase()}</Text>
-                    <Text style={styles.txnDate}>
-                        {date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-                        {' '}
-                        {date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-                    </Text>
-                </View>
-                <View style={styles.txnRight}>
-                    <Text style={styles.txnAmount}>₹{item.grand_total.toFixed(2)}</Text>
-                    <View style={[styles.txnBadge, item.payment_method === 'UPI' ? styles.txnBadgeUpi : styles.txnBadgeCash]}>
-                        <Text style={[styles.txnBadgeText, { color: item.payment_method === 'UPI' ? COLORS.upiGreen : COLORS.cashAmber }]}>
-                            {item.payment_method}
-                        </Text>
-                    </View>
-                </View>
-            </View>
-        );
+    const loadCategoriesModal = async () => {
+        try {
+            const cats = await getAllCategories();
+            setCategoriesList(cats);
+            setShowCategoryModal(true);
+        } catch (err) {
+            Alert.alert('Error', 'Failed to load categories');
+        }
     };
 
-    // Max revenue for daily bar sizing
-    const maxDailyRevenue = daily.length > 0 ? Math.max(...daily.map(d => d.revenue), 1) : 1;
-    const maxMonthlyRevenue = monthly.length > 0 ? Math.max(...monthly.map(m => m.revenue), 1) : 1;
+    const handleDeleteCategory = (catName) => {
+        Alert.alert(
+            'Delete Category',
+            `Are you sure you want to delete "${catName}"?\nAll products in this category will be marked as 'Other'.`,
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: async () => {
+                        try {
+                            await deleteCategory(catName);
+                            const updated = await getAllCategories();
+                            setCategoriesList(updated);
+                        } catch (err) {
+                            Alert.alert('Error', 'Failed to delete category');
+                        }
+                    }
+                }
+            ]
+        );
+    };
 
     return (
         <SafeAreaView style={styles.container} edges={['top']}>
@@ -212,138 +207,52 @@ export default function SettingsScreen() {
                     </View>
                 )}
 
-                {/* ━━ TODAY'S SUMMARY ━━ */}
-                <View style={styles.todayRow}>
-                    <View style={styles.todayCard}>
-                        <Ionicons name="cart-outline" size={20} color={COLORS.primary} />
-                        <Text style={styles.todayValue}>{todayStats.count}</Text>
-                        <Text style={styles.todayLabel}>Orders</Text>
-                    </View>
-                    <View style={styles.todayCard}>
-                        <Ionicons name="cash-outline" size={20} color={COLORS.warning} />
-                        <Text style={styles.todayValue}>₹{todayStats.revenue.toFixed(0)}</Text>
-                        <Text style={styles.todayLabel}>Revenue</Text>
-                    </View>
-                    <View style={styles.todayCard}>
-                        <Ionicons name="trending-up-outline" size={20} color={todayProfit >= 0 ? COLORS.accent : COLORS.danger} />
-                        <Text style={[styles.todayValue, { color: todayProfit >= 0 ? COLORS.accent : COLORS.danger }]}>
-                            ₹{todayProfit.toFixed(0)}
-                        </Text>
-                        <Text style={styles.todayLabel}>Profit</Text>
-                    </View>
-                </View>
-
-                {/* ━━ DAILY ANALYTICS ━━ */}
-                <View style={styles.sectionCard}>
-                    <TouchableOpacity
-                        style={styles.sectionHeader}
-                        onPress={() => setShowDaily(!showDaily)}
-                    >
-                        <View style={styles.sectionHeaderLeft}>
-                            <Ionicons name="calendar-outline" size={18} color={COLORS.primary} />
-                            <Text style={styles.sectionTitle}>Daily Analytics</Text>
-                            <Text style={styles.sectionSubtitle}>Last 7 days</Text>
+                {/* ━━ NAVIGATION CARDS ━━ */}
+                <Text style={styles.sectionHeaderTitle}>Analytics & Reports</Text>
+                <View style={styles.navGrid}>
+                    <TouchableOpacity style={styles.navCard} onPress={() => navigation.navigate('DailyAnalytics')}>
+                        <View style={styles.navCardIcon}>
+                            <Ionicons name="calendar-outline" size={24} color={COLORS.primary} />
                         </View>
-                        <Ionicons
-                            name={showDaily ? 'chevron-up' : 'chevron-down'}
-                            size={20}
-                            color={COLORS.textTertiary}
-                        />
+                        <View style={styles.navCardText}>
+                            <Text style={styles.navCardTitle}>Daily Analytics</Text>
+                            <Text style={styles.navCardSub}>Sales by day</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={20} color={COLORS.textTertiary} />
                     </TouchableOpacity>
 
-                    {showDaily && (
-                        daily.length > 0 ? (
-                            <View style={styles.analyticsTable}>
-                                {/* Table header */}
-                                <View style={styles.tableHeaderRow}>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>Date</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.5 }]}>Revenue</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.5 }]}>Profit</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 0.6, textAlign: 'center' }]}>Orders</Text>
-                                </View>
-                                {daily.map((row, i) => (
-                                    <View key={row.day}>
-                                        <View style={styles.tableRow}>
-                                            <Text style={[styles.tableCell, { flex: 1.2 }]}>{formatDayLabel(row.day)}</Text>
-                                            <View style={{ flex: 1.5 }}>
-                                                <Text style={styles.tableCell}>{formatCurrency(row.revenue)}</Text>
-                                                <View style={styles.miniBarBg}>
-                                                    <View style={[styles.miniBar, { width: `${(row.revenue / maxDailyRevenue) * 100}%` }]} />
-                                                </View>
-                                            </View>
-                                            <Text style={[styles.tableCell, {
-                                                flex: 1.5,
-                                                color: row.profit >= 0 ? COLORS.accent : COLORS.danger,
-                                                fontWeight: FONT_WEIGHT.semibold,
-                                            }]}>
-                                                {row.profit >= 0 ? '+' : ''}{formatCurrency(row.profit)}
-                                            </Text>
-                                            <Text style={[styles.tableCell, { flex: 0.6, textAlign: 'center' }]}>{row.orders}</Text>
-                                        </View>
-                                        {i < daily.length - 1 && <View style={styles.tableDivider} />}
-                                    </View>
-                                ))}
-                            </View>
-                        ) : (
-                            <Text style={styles.noData}>No sales in the last 7 days</Text>
-                        )
-                    )}
-                </View>
-
-                {/* ━━ MONTHLY ANALYTICS ━━ */}
-                <View style={styles.sectionCard}>
-                    <TouchableOpacity
-                        style={styles.sectionHeader}
-                        onPress={() => setShowMonthly(!showMonthly)}
-                    >
-                        <View style={styles.sectionHeaderLeft}>
-                            <Ionicons name="bar-chart-outline" size={18} color={COLORS.primary} />
-                            <Text style={styles.sectionTitle}>Monthly Analytics</Text>
-                            <Text style={styles.sectionSubtitle}>Last 6 months</Text>
+                    <TouchableOpacity style={styles.navCard} onPress={() => navigation.navigate('MonthlyAnalytics')}>
+                        <View style={styles.navCardIcon}>
+                            <Ionicons name="bar-chart-outline" size={24} color={COLORS.accent} />
                         </View>
-                        <Ionicons
-                            name={showMonthly ? 'chevron-up' : 'chevron-down'}
-                            size={20}
-                            color={COLORS.textTertiary}
-                        />
+                        <View style={styles.navCardText}>
+                            <Text style={styles.navCardTitle}>Monthly Analytics</Text>
+                            <Text style={styles.navCardSub}>Long-term trends</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={20} color={COLORS.textTertiary} />
                     </TouchableOpacity>
 
-                    {showMonthly && (
-                        monthly.length > 0 ? (
-                            <View style={styles.analyticsTable}>
-                                <View style={styles.tableHeaderRow}>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.2 }]}>Month</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.5 }]}>Revenue</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 1.5 }]}>Profit</Text>
-                                    <Text style={[styles.tableHeaderCell, { flex: 0.6, textAlign: 'center' }]}>Orders</Text>
-                                </View>
-                                {monthly.map((row, i) => (
-                                    <View key={row.month}>
-                                        <View style={styles.tableRow}>
-                                            <Text style={[styles.tableCell, { flex: 1.2 }]}>{formatMonthLabel(row.month)}</Text>
-                                            <View style={{ flex: 1.5 }}>
-                                                <Text style={styles.tableCell}>{formatCurrency(row.revenue)}</Text>
-                                                <View style={styles.miniBarBg}>
-                                                    <View style={[styles.miniBar, styles.miniBarMonthly, { width: `${(row.revenue / maxMonthlyRevenue) * 100}%` }]} />
-                                                </View>
-                                            </View>
-                                            <Text style={[styles.tableCell, {
-                                                flex: 1.5,
-                                                color: row.profit >= 0 ? COLORS.accent : COLORS.danger,
-                                                fontWeight: FONT_WEIGHT.semibold,
-                                            }]}>
-                                                {row.profit >= 0 ? '+' : ''}{formatCurrency(row.profit)}
-                                            </Text>
-                                            <Text style={[styles.tableCell, { flex: 0.6, textAlign: 'center' }]}>{row.orders}</Text>
-                                        </View>
-                                        {i < monthly.length - 1 && <View style={styles.tableDivider} />}
-                                    </View>
-                                ))}
-                            </View>
-                        ) : (
-                            <Text style={styles.noData}>No sales in the last 6 months</Text>
-                        )
-                    )}
+                    <TouchableOpacity style={styles.navCard} onPress={() => navigation.navigate('ProductInsights')}>
+                        <View style={styles.navCardIcon}>
+                            <Ionicons name="trending-up-outline" size={24} color={COLORS.warning} />
+                        </View>
+                        <View style={styles.navCardText}>
+                            <Text style={styles.navCardTitle}>Product Insights</Text>
+                            <Text style={styles.navCardSub}>Velocity & restock</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={20} color={COLORS.textTertiary} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity style={styles.navCard} onPress={() => navigation.navigate('RecentTransactions')}>
+                        <View style={styles.navCardIcon}>
+                            <Ionicons name="receipt-outline" size={24} color={COLORS.textSecondary} />
+                        </View>
+                        <View style={styles.navCardText}>
+                            <Text style={styles.navCardTitle}>Recent Transactions</Text>
+                            <Text style={styles.navCardSub}>Receipt history</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={20} color={COLORS.textTertiary} />
+                    </TouchableOpacity>
                 </View>
 
                 {/* ━━ STORE SETTINGS ━━ */}
@@ -408,6 +317,23 @@ export default function SettingsScreen() {
                         )}
                     </View>
 
+                    <View style={styles.fieldGroup}>
+                        <Text style={styles.fieldLabel}>Low Stock Alert (quantity threshold)</Text>
+                        {editing ? (
+                            <TextInput
+                                style={styles.fieldInput}
+                                value={lowStockAlertQty}
+                                onChangeText={(v) => setLowStockAlertQty(v.replace(/[^0-9]/g, ''))}
+                                placeholder="10"
+                                placeholderTextColor={COLORS.textTertiary}
+                                keyboardType="number-pad"
+                                maxLength={4}
+                            />
+                        ) : (
+                            <Text style={styles.fieldValue}>{lowStockAlertQty} units</Text>
+                        )}
+                    </View>
+
                     {editing && (
                         <>
                             <View style={styles.fieldGroup}>
@@ -463,30 +389,21 @@ export default function SettingsScreen() {
                     )}
                 </View>
 
-                {/* ━━ RECENT TRANSACTIONS ━━ */}
+                {/* ━━ CATEGORY MANAGEMENT ━━ */}
                 <View style={styles.sectionCard}>
-                    <TouchableOpacity
-                        style={styles.sectionHeader}
-                        onPress={() => setShowTransactions(!showTransactions)}
-                    >
+                    <View style={styles.sectionHeader}>
                         <View style={styles.sectionHeaderLeft}>
-                            <Ionicons name="receipt-outline" size={18} color={COLORS.primary} />
-                            <Text style={styles.sectionTitle}>Recent Transactions</Text>
+                            <Ionicons name="pricetags-outline" size={18} color={COLORS.primary} />
+                            <Text style={styles.sectionTitle}>Inventory Settings</Text>
                         </View>
-                        <Ionicons
-                            name={showTransactions ? 'chevron-up' : 'chevron-down'}
-                            size={20}
-                            color={COLORS.textTertiary}
-                        />
+                    </View>
+                    <TouchableOpacity style={styles.rowAction} onPress={loadCategoriesModal}>
+                        <View style={styles.rowActionLeft}>
+                            <Ionicons name="folder-open-outline" size={20} color={COLORS.textSecondary} />
+                            <Text style={styles.rowActionText}>Manage Product Categories</Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color={COLORS.textTertiary} />
                     </TouchableOpacity>
-
-                    {showTransactions && (
-                        transactions.length > 0 ? (
-                            transactions.map(renderTransaction)
-                        ) : (
-                            <Text style={styles.noData}>No transactions yet</Text>
-                        )
-                    )}
                 </View>
 
                 {/* App Info */}
@@ -496,6 +413,45 @@ export default function SettingsScreen() {
                     <Text style={styles.appDesc}>Offline-First POS for Retail Stores</Text>
                 </View>
             </ScrollView>
+
+            {/* Category Management Modal */}
+            <Modal visible={showCategoryModal} animationType="slide">
+                <SafeAreaView style={styles.modalContainer} edges={['top']}>
+                    <View style={styles.modalHeader}>
+                        <TouchableOpacity onPress={() => setShowCategoryModal(false)}>
+                            <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+                        </TouchableOpacity>
+                        <Text style={styles.modalTitle}>Manage Categories</Text>
+                        <View style={{ width: 24 }} />
+                    </View>
+                    
+                    <FlatList
+                        data={categoriesList}
+                        keyExtractor={item => item.name}
+                        contentContainerStyle={styles.listContent}
+                        renderItem={({ item }) => (
+                            <View style={styles.categoryRow}>
+                                <View style={styles.categoryRowLeft}>
+                                    <Ionicons name="pricetag-outline" size={20} color={COLORS.primary} />
+                                    <View>
+                                        <Text style={styles.categoryNameText}>{item.name}</Text>
+                                        <Text style={styles.categoryCountText}>{item.productCount} items</Text>
+                                    </View>
+                                </View>
+                                {item.name !== 'Other' && (
+                                    <TouchableOpacity 
+                                        style={styles.deleteCircle}
+                                        onPress={() => handleDeleteCategory(item.name)}
+                                    >
+                                        <Ionicons name="trash-outline" size={18} color={COLORS.danger} />
+                                    </TouchableOpacity>
+                                )}
+                            </View>
+                        )}
+                        ListEmptyComponent={<Text style={styles.noData}>No custom categories found.</Text>}
+                    />
+                </SafeAreaView>
+            </Modal>
         </SafeAreaView>
     );
 }
@@ -584,35 +540,6 @@ const styles = StyleSheet.create({
         fontWeight: FONT_WEIGHT.medium,
     },
 
-    // ── Today's Summary ──
-    todayRow: {
-        flexDirection: 'row',
-        paddingHorizontal: SPACING.xl,
-        gap: SPACING.md,
-        marginBottom: SPACING.lg,
-    },
-    todayCard: {
-        flex: 1,
-        backgroundColor: COLORS.surface,
-        borderRadius: BORDER_RADIUS.md,
-        padding: SPACING.lg,
-        alignItems: 'center',
-        ...SHADOWS.sm,
-    },
-    todayValue: {
-        fontSize: FONT_SIZE.lg,
-        fontWeight: FONT_WEIGHT.extrabold,
-        color: COLORS.textPrimary,
-        marginTop: SPACING.xs,
-    },
-    todayLabel: {
-        fontSize: FONT_SIZE.xs,
-        color: COLORS.textTertiary,
-        marginTop: 2,
-        textAlign: 'center',
-        fontWeight: FONT_WEIGHT.medium,
-    },
-
     // ── Section Cards ──
     sectionCard: {
         backgroundColor: COLORS.surface,
@@ -638,58 +565,49 @@ const styles = StyleSheet.create({
         fontWeight: FONT_WEIGHT.bold,
         color: COLORS.textPrimary,
     },
-    sectionSubtitle: {
-        fontSize: FONT_SIZE.xs,
-        color: COLORS.textTertiary,
-        fontWeight: FONT_WEIGHT.medium,
-    },
 
-    // ── Analytics Table ──
-    analyticsTable: {
-        marginTop: SPACING.xs,
-    },
-    tableHeaderRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingBottom: SPACING.sm,
-        borderBottomWidth: 1.5,
-        borderBottomColor: COLORS.borderLight,
-        marginBottom: SPACING.xs,
-    },
-    tableHeaderCell: {
-        fontSize: FONT_SIZE.xs,
-        fontWeight: FONT_WEIGHT.semibold,
-        color: COLORS.textTertiary,
-        textTransform: 'uppercase',
-    },
-    tableRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: SPACING.sm,
-    },
-    tableCell: {
-        fontSize: FONT_SIZE.sm,
+    sectionHeaderTitle: {
+        fontSize: FONT_SIZE.lg,
+        fontWeight: FONT_WEIGHT.bold,
         color: COLORS.textPrimary,
-        fontWeight: FONT_WEIGHT.medium,
+        marginHorizontal: SPACING.xl,
+        marginTop: SPACING.lg,
+        marginBottom: SPACING.md,
     },
-    tableDivider: {
-        height: 1,
-        backgroundColor: COLORS.borderLight,
+    navGrid: {
+        paddingHorizontal: SPACING.xl,
+        gap: SPACING.md,
+        marginBottom: SPACING.xl,
     },
-    miniBarBg: {
-        height: 4,
-        borderRadius: 2,
-        backgroundColor: COLORS.borderLight,
-        marginTop: 4,
+    navCard: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: COLORS.surface,
+        borderRadius: BORDER_RADIUS.md,
+        padding: SPACING.lg,
+        ...SHADOWS.sm,
+    },
+    navCardIcon: {
+        width: 48,
+        height: 48,
+        borderRadius: BORDER_RADIUS.md,
+        backgroundColor: COLORS.background,
+        justifyContent: 'center',
+        alignItems: 'center',
         marginRight: SPACING.md,
     },
-    miniBar: {
-        height: 4,
-        borderRadius: 2,
-        backgroundColor: COLORS.primary,
+    navCardText: {
+        flex: 1,
     },
-    miniBarMonthly: {
-        backgroundColor: COLORS.accent,
+    navCardTitle: {
+        fontSize: FONT_SIZE.md,
+        fontWeight: FONT_WEIGHT.bold,
+        color: COLORS.textPrimary,
+        marginBottom: 2,
+    },
+    navCardSub: {
+        fontSize: FONT_SIZE.xs,
+        color: COLORS.textTertiary,
     },
 
     // ── Form fields ──
@@ -746,51 +664,6 @@ const styles = StyleSheet.create({
         fontSize: FONT_SIZE.body,
     },
 
-    // ── Transaction cards ──
-    txnCard: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingVertical: SPACING.md,
-        borderBottomWidth: 1,
-        borderBottomColor: COLORS.borderLight,
-    },
-    txnLeft: {},
-    txnId: {
-        fontSize: FONT_SIZE.md,
-        fontWeight: FONT_WEIGHT.semibold,
-        color: COLORS.textPrimary,
-    },
-    txnDate: {
-        fontSize: FONT_SIZE.xs,
-        color: COLORS.textTertiary,
-        marginTop: 2,
-    },
-    txnRight: {
-        alignItems: 'flex-end',
-    },
-    txnAmount: {
-        fontSize: FONT_SIZE.body,
-        fontWeight: FONT_WEIGHT.bold,
-        color: COLORS.textPrimary,
-    },
-    txnBadge: {
-        paddingHorizontal: SPACING.sm,
-        paddingVertical: 2,
-        borderRadius: BORDER_RADIUS.sm,
-        marginTop: 4,
-    },
-    txnBadgeUpi: {
-        backgroundColor: COLORS.upiBackground,
-    },
-    txnBadgeCash: {
-        backgroundColor: COLORS.cashBackground,
-    },
-    txnBadgeText: {
-        fontSize: FONT_SIZE.xs,
-        fontWeight: FONT_WEIGHT.semibold,
-    },
-
     // ── Misc ──
     noData: {
         color: COLORS.textTertiary,
@@ -816,5 +689,78 @@ const styles = StyleSheet.create({
         fontSize: FONT_SIZE.xs,
         color: COLORS.textTertiary,
         marginTop: 2,
+    },
+    rowAction: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingVertical: SPACING.md,
+        borderTopWidth: 1,
+        borderTopColor: COLORS.borderLight,
+    },
+    rowActionLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: SPACING.sm,
+    },
+    rowActionText: {
+        fontSize: FONT_SIZE.body,
+        fontWeight: FONT_WEIGHT.medium,
+        color: COLORS.textPrimary,
+    },
+    modalContainer: {
+        flex: 1,
+        backgroundColor: COLORS.background,
+    },
+    modalHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingHorizontal: SPACING.xl,
+        paddingVertical: SPACING.lg,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.borderLight,
+        backgroundColor: COLORS.surface,
+    },
+    modalTitle: {
+        fontSize: FONT_SIZE.lg,
+        fontWeight: FONT_WEIGHT.bold,
+        color: COLORS.textPrimary,
+    },
+    listContent: {
+        padding: SPACING.xl,
+    },
+    categoryRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        backgroundColor: COLORS.surface,
+        padding: SPACING.lg,
+        borderRadius: BORDER_RADIUS.md,
+        marginBottom: SPACING.md,
+        ...SHADOWS.sm,
+    },
+    categoryRowLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: SPACING.md,
+    },
+    categoryNameText: {
+        fontSize: FONT_SIZE.body,
+        fontWeight: FONT_WEIGHT.bold,
+        color: COLORS.textPrimary,
+        marginBottom: 2,
+    },
+    categoryCountText: {
+        fontSize: FONT_SIZE.xs,
+        color: COLORS.textSecondary,
+    },
+    deleteCircle: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
+        backgroundColor: COLORS.dangerLight,
+        justifyContent: 'center',
+        alignItems: 'center',
     },
 });

@@ -11,6 +11,7 @@ import {
     Vibration,
     Modal,
     ScrollView,
+    TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -18,7 +19,7 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { COLORS, SPACING, FONT_SIZE, FONT_WEIGHT, BORDER_RADIUS, SHADOWS } from '../constants/theme';
 import { Animated } from 'react-native';
-import { getProductByBarcode } from '../db/products';
+import { getProductByBarcode, getAllProducts } from '../db/products';
 import { getSettings, hasManagerPin } from '../db/settings';
 import { createTransaction, getTransactionById, getTransactions } from '../db/transactions';
 import { logOverride } from '../db/overrides';
@@ -50,7 +51,62 @@ export default function POSScreen() {
     const [showHistory, setShowHistory] = useState(false);
     const [salesHistory, setSalesHistory] = useState([]);
     const [viewingReceipt, setViewingReceipt] = useState(null);
-    const [viewingReceiptItems, setViewingReceiptItems] = useState(null);
+    const scannerRef = useRef(null);
+    const [scannerMode, setScannerMode] = useState('batch');
+    const [tapReady, setTapReady] = useState(false);
+    
+    // Search Picker & Weight Tracking
+    const [searchResults, setSearchResults] = useState([]);
+    const [showSearchPicker, setShowSearchPicker] = useState(false);
+    const [showWeightModal, setShowWeightModal] = useState(false);
+    const [pendingWeight, setPendingWeight] = useState(null);
+    const [weightQuery, setWeightQuery] = useState('');
+    const [weightValue, setWeightValue] = useState('');
+    const [liveWeightPreview, setLiveWeightPreview] = useState(null);
+
+    // // Live preview for weight checkout
+    // useEffect(() => {
+    //     let active = true;
+    //     if (!weightQuery.trim()) {
+    //         setLiveWeightPreview(null);
+    //         return;
+    //     }
+    //     const timer = setTimeout(async () => {
+    //         try {
+    //             let prod = await getProductByBarcode(weightQuery);
+    //             if (!prod) {
+    //                 const matches = await getAllProducts(weightQuery);
+    //                 if (matches && matches.length > 0) {
+    //                     prod = matches[0];
+    //                 }
+    //             }
+    //             if (active) setLiveWeightPreview(prod);
+    //         } catch (err) {}
+    //     }, 200);
+    //     return () => {
+    //         active = false;
+    //         clearTimeout(timer);
+    //     };
+    // }, [weightQuery]);
+
+    const handleConfirmWeightProduct = async () => {
+        if (!weightQuery.trim()) return;
+        try {
+            let prod = await getProductByBarcode(weightQuery);
+            if (!prod) {
+                const matches = await getAllProducts(weightQuery);
+                if (matches && matches.length > 0) {
+                    prod = matches[0];
+                }
+            }
+            if (prod) {
+                setLiveWeightPreview(prod);
+            } else {
+                setLiveWeightPreview(null);
+                Alert.alert("Not Found", "No product matches this search.");
+            }
+        } catch (err) {}
+    };
 
     const lastScannedRef = useRef('');
     const lastScanTimeRef = useRef(0);
@@ -110,48 +166,80 @@ export default function POSScreen() {
         }
     }, [cart]);
 
-    // Handle barcode scan
-    const handleScan = async (barcode) => {
-        // Debounce: ignore same barcode within 1.5 seconds
+    // Handle barcode or text scan
+    const handleScan = async (query, explicitWeight = null) => {
+        // Debounce: ignore same query within 1.5 seconds if auto-scanning
         const now = Date.now();
-        if (barcode === lastScannedRef.current && now - lastScanTimeRef.current < 1500) {
+        if (query === lastScannedRef.current && now - lastScanTimeRef.current < 1500 && scannerMode !== 'manual' && scannerMode !== 'weight') {
             return;
         }
-        lastScannedRef.current = barcode;
+        lastScannedRef.current = query;
         lastScanTimeRef.current = now;
 
         try {
-            const product = await getProductByBarcode(barcode);
+            // 1. Try exact barcode match (fastest)
+            let product = await getProductByBarcode(query);
+            
+            // 2. If not found, try searching by name or code
             if (!product) {
-                Vibration.vibrate(300);
+                const results = await getAllProducts(query);
+                if (results && results.length === 1) {
+                    product = results[0]; // Exact single match
+                } else if (results && results.length > 1) {
+                    setPendingWeight(explicitWeight);
+                    setSearchResults(results);
+                    setShowSearchPicker(true);
+                    return;
+                }
+            }
+
+            if (!product) {
+                Vibration.vibrate(200);
                 Alert.alert(
-                    'Product Not Found',
-                    `No product found for code "${barcode}". Add it in Inventory first.`,
+                    'Not Found',
+                    `No product matches "${query}". Add it in Inventory first.`,
                     [{ text: 'OK' }]
                 );
                 return;
             }
 
-            if (product.quantity <= 0) {
-                Alert.alert('Out of Stock', `${product.name} is currently out of stock.`);
-                return;
-            }
-
-            Vibration.vibrate(50);
-            addToCart(product);
+            processProductAdd(product, explicitWeight);
         } catch (err) {
             console.error('Scan lookup error:', err);
         }
     };
 
-    const addToCart = (product) => {
+    const handleWeightScan = (query, weightValue) => {
+        handleScan(query, weightValue);
+    };
+
+    const processProductAdd = (product, explicitWeight = null) => {
+        const weightToUse = explicitWeight || pendingWeight || null;
+        const qtyToAdd = weightToUse ? parseFloat(weightToUse) : 1;
+
+        if (product.quantity > 0 && product.quantity < qtyToAdd && product.quantity !== -1) {
+            Alert.alert('Low Stock Warning', `You requested ${qtyToAdd} but only ${product.quantity} is in stock, allowing anyway.`);
+        }
+        
+        if (product.quantity <= 0) {
+            Alert.alert('Out of Stock', `${product.name} is currently out of stock.`);
+            return;
+        }
+
+        Vibration.vibrate(50);
+        addToCart(product, qtyToAdd);
+        setShowSearchPicker(false);
+        setPendingWeight(null);
+    };
+
+    const addToCart = (product, qtyToAdd = 1) => {
         setCart((prev) => {
             const existingIndex = prev.findIndex((i) => i.product_id === product.id);
             if (existingIndex >= 0) {
                 // Increment quantity
                 const updated = [...prev];
                 const item = { ...updated[existingIndex] };
-                item.quantity += 1;
+                item.quantity += qtyToAdd;
                 item.line_total = item.final_price * item.quantity;
                 updated[existingIndex] = item;
                 return updated;
@@ -166,8 +254,9 @@ export default function POSScreen() {
                         min_selling_price: product.min_selling_price,
                         final_price: product.selling_price,
                         discount_amount: 0,
-                        quantity: 1,
-                        line_total: product.selling_price,
+                        quantity: qtyToAdd,
+                        unit: product.unit || 'pcs',
+                        line_total: product.selling_price * qtyToAdd,
                     },
                 ];
             }
@@ -200,6 +289,17 @@ export default function POSScreen() {
 
     const removeItem = (productId) => {
         setCart((prev) => prev.filter((i) => i.product_id !== productId));
+    };
+
+    const editQuantity = (productId, newQuantity) => {
+        if (newQuantity <= 0) return;
+        setCart((prev) =>
+            prev.map((i) =>
+                i.product_id === productId
+                    ? { ...i, quantity: newQuantity, line_total: parseFloat((i.final_price * newQuantity).toFixed(2)) }
+                    : i
+            )
+        );
     };
 
     const applyItemDiscount = ({ product_id, discount_amount, final_price }) => {
@@ -395,8 +495,13 @@ export default function POSScreen() {
             {showScanner && (
                 <View style={styles.scannerContainer}>
                     <BarcodeScanner
+                        ref={scannerRef}
                         onScan={handleScan}
+                        onOpenWeightModal={() => setShowWeightModal(true)}
                         continuous={true}
+                        hideInternalTapButton={true}
+                        onModeChange={setScannerMode}
+                        onTapReadyChange={setTapReady}
                     />
                 </View>
             )}
@@ -421,6 +526,7 @@ export default function POSScreen() {
                             onIncrement={incrementItem}
                             onDecrement={decrementItem}
                             onRemove={removeItem}
+                            onEditQuantity={editQuantity}
                             onDiscount={(i) => {
                                 setDiscountItem(i);
                                 setShowDiscountModal(true);
@@ -535,6 +641,160 @@ export default function POSScreen() {
                     </ScrollView>
                 </SafeAreaView>
             </Modal>
+
+            {/* Search Picker Modal */}
+            <Modal visible={showSearchPicker} animationType="slide">
+                <SafeAreaView style={styles.container} edges={['top']}>
+                    <View style={styles.historyHeader}>
+                        <TouchableOpacity onPress={() => setShowSearchPicker(false)}>
+                            <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+                        </TouchableOpacity>
+                        <Text style={styles.historyTitle}>Select Product</Text>
+                        <View style={{ width: 24 }} />
+                    </View>
+                    <FlatList
+                        data={searchResults}
+                        keyExtractor={item => item.id}
+                        contentContainerStyle={styles.historyList}
+                        renderItem={({ item }) => (
+                            <TouchableOpacity
+                                style={styles.historyCard}
+                                onPress={() => processProductAdd(item)}
+                            >
+                                <View style={styles.historyCardLeft}>
+                                    <Text style={styles.historyReceiptNum} numberOfLines={1}>{item.name}</Text>
+                                    <Text style={styles.historyDate}>{item.barcode || item.custom_code || 'No code'} • Stock: {item.quantity} {item.unit}</Text>
+                                </View>
+                                <View style={styles.historyCardRight}>
+                                    <Text style={styles.historyAmount}>₹{item.selling_price.toFixed(2)}</Text>
+                                </View>
+                                <Ionicons name="add-circle" size={24} color={COLORS.primary} style={{ marginLeft: SPACING.md }} />
+                            </TouchableOpacity>
+                        )}
+                        ItemSeparatorComponent={() => <View style={{ height: SPACING.xs }} />}
+                    />
+                </SafeAreaView>
+            </Modal>
+
+            {/* Weight Counter Modal */}
+            <Modal visible={showWeightModal} animationType="slide">
+                <SafeAreaView style={styles.container} edges={['top']}>
+                    <View style={styles.historyHeader}>
+                         <TouchableOpacity onPress={() => setShowWeightModal(false)}>
+                              <Ionicons name="close" size={24} color={COLORS.textSecondary} />
+                         </TouchableOpacity>
+                         <Text style={styles.historyTitle}>Weight Counter</Text>
+                         <View style={{ width: 24 }} />
+                    </View>
+                    <View style={styles.weightModalBody}>
+                        <Ionicons name="scale-outline" size={64} color={COLORS.primary} style={{ marginBottom: SPACING.xl, alignSelf: 'center' }} />
+                        
+                        {/* <Text style={styles.weightLabel}>1. Search Product</Text> */}
+                        <Text style={styles.weightLabel}>Search Product</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                            <TextInput
+                                style={[styles.weightInput, { flex: 1, marginRight: SPACING.md }]}
+                                value={weightQuery}
+                                onChangeText={(text) => {
+                                    setWeightQuery(text);
+                                    if (liveWeightPreview) setLiveWeightPreview(null); // Reset confirmed on typing
+                                }}
+                                placeholder="Type product name or code..."
+                                placeholderTextColor={COLORS.textTertiary}
+                                autoFocus
+                                onSubmitEditing={handleConfirmWeightProduct}
+                            />
+                            <TouchableOpacity 
+                                style={{ 
+                                    backgroundColor: COLORS.primary, 
+                                    paddingHorizontal: SPACING.lg, 
+                                    justifyContent: 'center', 
+                                    alignItems: 'center',
+                                    borderRadius: BORDER_RADIUS.md,
+                                    height: 54, // roughly matching input height
+                                    opacity: weightQuery.trim() ? 1 : 0.5
+                                }}
+                                onPress={handleConfirmWeightProduct}
+                                disabled={!weightQuery.trim()}
+                            >
+                                <Ionicons name="search" size={24} color={COLORS.textOnPrimary} />
+                            </TouchableOpacity>
+                        </View>
+                        
+                        {/* {weightQuery.trim().length > 0 && ( */}
+                        {liveWeightPreview && (
+                            <Text style={{ 
+                                color: COLORS.primary, 
+                                fontSize: FONT_SIZE.md, 
+                                marginTop: SPACING.sm, 
+                                marginLeft: SPACING.xs,
+                                fontWeight: 'bold'
+                            }}>
+                                Found: {liveWeightPreview.name} ({liveWeightPreview.unit || 'pcs'})
+                            </Text>
+                        )}
+
+                        {/* <Text style={styles.weightLabel}>2. Enter Exact Weight</Text> */}
+                        <Text style={[styles.weightLabel, { marginTop: SPACING.xl }]}>Enter Exact Weight</Text>
+                        <TextInput
+                            style={styles.weightInput}
+                            value={weightValue}
+                            onChangeText={setWeightValue}
+                            placeholder="e.g. 1.250"
+                            placeholderTextColor={COLORS.textTertiary}
+                            keyboardType="numeric"
+                            returnKeyType="done"
+                            editable={!!liveWeightPreview}
+                        />
+
+                        <TouchableOpacity 
+                            style={[
+                                styles.checkoutButton, 
+                                { marginTop: SPACING.xxl, justifyContent: 'center' },
+                                (!liveWeightPreview || !weightValue.trim() || isNaN(parseFloat(weightValue))) && { opacity: 0.5 }
+                            ]}
+                            onPress={() => {
+                                if(liveWeightPreview && parseFloat(weightValue) > 0) {
+                                    // Use liveWeightPreview's actual code/name so it strictly adds what we confirmed!
+                                    handleWeightScan(liveWeightPreview.barcode || liveWeightPreview.name, weightValue);
+                                    setShowWeightModal(false);
+                                    setWeightQuery('');
+                                    setWeightValue('');
+                                    setLiveWeightPreview(null);
+                                }
+                            }}
+                            disabled={!liveWeightPreview || !weightValue.trim() || isNaN(parseFloat(weightValue))}
+                        >
+                            <Text style={styles.checkoutText}>Add to Cart</Text>
+                        </TouchableOpacity>
+                    </View>
+                </SafeAreaView>
+            </Modal>
+
+            {/* Floating Tap Button for POS Screen */}
+            {showScanner && scannerMode === 'tap' && (
+                <View style={[styles.posFloatingTapContainer, { bottom: cart.length > 0 ? 100 : SPACING.xl }]} pointerEvents="box-none">
+                    <TouchableOpacity
+                        style={[
+                            styles.posCaptureButton,
+                            tapReady && styles.posCaptureButtonActive,
+                        ]}
+                        onPress={() => scannerRef.current?.triggerTap()}
+                        activeOpacity={0.7}
+                    >
+                        <View style={[
+                            styles.posCaptureButtonInner,
+                            tapReady && styles.posCaptureButtonInnerActive,
+                        ]}>
+                            <Ionicons
+                                name={tapReady ? 'radio-button-on' : 'scan-outline'}
+                                size={32}
+                                color={tapReady ? COLORS.danger : COLORS.textOnPrimary}
+                            />
+                        </View>
+                    </TouchableOpacity>
+                </View>
+            )}
         </SafeAreaView>
     );
 }
@@ -715,5 +975,59 @@ const styles = StyleSheet.create({
     historyPaymentText: {
         fontSize: FONT_SIZE.xs,
         fontWeight: FONT_WEIGHT.semibold,
+    },
+    posFloatingTapContainer: {
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 50,
+    },
+    posCaptureButton: {
+        width: 80,
+        height: 80,
+        borderRadius: 40,
+        backgroundColor: COLORS.primary,
+        justifyContent: 'center',
+        alignItems: 'center',
+        borderWidth: 4,
+        borderColor: COLORS.primaryLight,
+        ...SHADOWS.lg,
+    },
+    posCaptureButtonActive: {
+        borderColor: COLORS.danger,
+        backgroundColor: COLORS.surface,
+    },
+    posCaptureButtonInner: {
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        backgroundColor: 'rgba(255,255,255,0.2)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    posCaptureButtonInnerActive: {
+        backgroundColor: 'rgba(255,80,80,0.1)',
+    },
+    weightModalBody: {
+        padding: SPACING.xl,
+        flex: 1,
+    },
+    weightLabel: {
+        fontSize: FONT_SIZE.md,
+        fontWeight: FONT_WEIGHT.semibold,
+        color: COLORS.textSecondary,
+        marginBottom: SPACING.sm,
+        marginTop: SPACING.md,
+    },
+    weightInput: {
+        borderWidth: 1.5,
+        borderColor: COLORS.border,
+        borderRadius: BORDER_RADIUS.md,
+        padding: SPACING.lg,
+        fontSize: FONT_SIZE.lg,
+        color: COLORS.textPrimary,
+        backgroundColor: COLORS.surface,
     },
 });

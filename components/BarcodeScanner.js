@@ -1,6 +1,6 @@
 // Barcode Scanner Component — uses expo-camera
 // Supports three scan modes: Batch Scan, Tap to Scan, Manual Entry
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import {
     View,
     Text,
@@ -17,14 +17,13 @@ import { COLORS, SPACING, FONT_SIZE, FONT_WEIGHT, BORDER_RADIUS, SHADOWS } from 
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-// Scan modes
 const MODES = {
     BATCH: 'batch',     // Continuous auto-scan, beeps once per product
     TAP: 'tap',         // Camera live, scans only when user taps capture button
     MANUAL: 'manual',   // Type barcode manually
 };
 
-export default function BarcodeScanner({ onScan, onClose, continuous = false }) {
+const BarcodeScanner = forwardRef(({ onScan, onOpenWeightModal, onClose, continuous = false, hideInternalTapButton = false, onModeChange, onTapReadyChange }, ref) => {
     const [permission, requestPermission] = useCameraPermissions();
     const [scanned, setScanned] = useState(false);
     const [scanMode, setScanMode] = useState(continuous ? MODES.BATCH : MODES.TAP);
@@ -32,6 +31,18 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
     const [flashAnim] = useState(new Animated.Value(0));
     const [tapReady, setTapReady] = useState(false);    // tap mode: waiting for barcode
     const [lastTapResult, setLastTapResult] = useState(null); // show last scanned code in tap mode
+
+    useImperativeHandle(ref, () => ({
+        triggerTap: () => setTapReady(true)
+    }));
+
+    useEffect(() => {
+        if (onModeChange) onModeChange(scanMode);
+    }, [scanMode]);
+
+    useEffect(() => {
+        if (onTapReadyChange) onTapReadyChange(tapReady);
+    }, [tapReady]);
     const beepRef = useRef(null);
     const lastScannedRef = useRef(null);   // tracks barcode currently in frame (batch mode)
     const resetTimerRef = useRef(null);    // timer to detect barcode leaving frame (batch mode)
@@ -209,7 +220,7 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
     return (
         <View style={styles.container}>
             {/* Camera area — shown in batch and tap modes */}
-            {scanMode !== MODES.MANUAL ? (
+            {(scanMode === MODES.BATCH || scanMode === MODES.TAP) ? (
                 <View style={styles.cameraWrapper}>
                     <CameraView
                         style={StyleSheet.absoluteFillObject}
@@ -257,7 +268,7 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
                     />
 
                     {/* Tap-to-scan capture button — overlaid on camera */}
-                    {scanMode === MODES.TAP && (
+                    {scanMode === MODES.TAP && !hideInternalTapButton && (
                         <View style={styles.tapButtonContainer} pointerEvents="box-none">
                             <TouchableOpacity
                                 style={[
@@ -284,14 +295,14 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
             ) : (
                 /* Manual entry area — shown in manual mode */
                 <View style={styles.manualEntryContainer}>
-                    <Ionicons name="keypad-outline" size={48} color={COLORS.textTertiary} style={{ marginBottom: SPACING.lg }} />
-                    <Text style={styles.manualEntryTitle}>Manual Barcode Entry</Text>
+                    <Ionicons name="search-outline" size={48} color={COLORS.textTertiary} style={{ marginBottom: SPACING.lg }} />
+                    <Text style={styles.manualEntryTitle}>Search or Enter Code</Text>
                     <View style={styles.manualInputRow}>
                         <TextInput
                             style={styles.manualInput}
                             value={manualCode}
                             onChangeText={setManualCode}
-                            placeholder="Enter barcode or product code"
+                            placeholder="Type product name or barcode..."
                             placeholderTextColor={COLORS.textTertiary}
                             autoFocus
                             keyboardType="default"
@@ -349,7 +360,7 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
                     onPress={() => setScanMode(MODES.MANUAL)}
                 >
                     <Ionicons
-                        name="keypad-outline"
+                        name="search-outline"
                         size={20}
                         color={scanMode === MODES.MANUAL ? COLORS.primary : COLORS.textTertiary}
                     />
@@ -359,6 +370,32 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
                     ]}>Manual</Text>
                 </TouchableOpacity>
 
+                {/* <TouchableOpacity
+                    style={styles.modeButton}
+                    onPress={() => onOpenWeightModal && onOpenWeightModal()}
+                >
+                    <Ionicons
+                        name="scale-outline"
+                        size={20}
+                        color={COLORS.textTertiary}
+                    />
+                    <Text style={styles.modeLabel}>Weight</Text>
+                </TouchableOpacity> */}
+                
+                {!!onOpenWeightModal && (
+                    <TouchableOpacity
+                        style={styles.modeButton}
+                        onPress={() => onOpenWeightModal()}
+                    >
+                        <Ionicons
+                            name="scale-outline"
+                            size={20}
+                            color={COLORS.textTertiary}
+                        />
+                        <Text style={styles.modeLabel}>Weight</Text>
+                    </TouchableOpacity>
+                )}
+
                 {onClose && (
                     <TouchableOpacity style={styles.modeCloseButton} onPress={onClose}>
                         <Ionicons name="close" size={20} color={COLORS.danger} />
@@ -367,7 +404,7 @@ export default function BarcodeScanner({ onScan, onClose, continuous = false }) 
             </View>
         </View>
     );
-}
+});
 
 const SCAN_AREA_SIZE = SCREEN_WIDTH * 0.65;
 
@@ -431,35 +468,36 @@ const styles = StyleSheet.create({
     // ── Tap-to-scan capture button ──
     tapButtonContainer: {
         position: 'absolute',
-        bottom: SPACING.xl,
+        bottom: SPACING.section,
         left: 0,
         right: 0,
         alignItems: 'center',
     },
     captureButton: {
-        width: 64,
-        height: 64,
-        borderRadius: 32,
-        backgroundColor: 'rgba(255,255,255,0.25)',
+        width: 80,
+        height: 80,
+        borderRadius: 40,
+        backgroundColor: 'rgba(255,255,255,0.3)',
         justifyContent: 'center',
         alignItems: 'center',
         borderWidth: 3,
-        borderColor: 'rgba(255,255,255,0.6)',
+        borderColor: 'rgba(255,255,255,0.7)',
+        ...SHADOWS.glow,
     },
     captureButtonActive: {
         borderColor: COLORS.danger,
-        backgroundColor: 'rgba(255,80,80,0.2)',
+        backgroundColor: 'rgba(255,80,80,0.25)',
     },
     captureButtonInner: {
-        width: 48,
-        height: 48,
-        borderRadius: 24,
-        backgroundColor: 'rgba(255,255,255,0.15)',
+        width: 56,
+        height: 56,
+        borderRadius: 28,
+        backgroundColor: 'rgba(255,255,255,0.2)',
         justifyContent: 'center',
         alignItems: 'center',
     },
     captureButtonInnerActive: {
-        backgroundColor: 'rgba(255,80,80,0.15)',
+        backgroundColor: 'rgba(255,80,80,0.2)',
     },
 
     // ── Manual entry area ──
@@ -589,3 +627,6 @@ const styles = StyleSheet.create({
         fontWeight: FONT_WEIGHT.medium,
     },
 });
+
+export default BarcodeScanner;
+

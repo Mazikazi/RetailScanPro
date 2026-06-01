@@ -19,13 +19,15 @@ import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, FONT_SIZE, FONT_WEIGHT, BORDER_RADIUS, SHADOWS } from '../constants/theme';
 import { getAllProducts, createProduct, updateProduct, addStock, getProductByBarcode, deleteProduct } from '../db/products';
+import { getAllCategories } from '../db/categories';
 import { getSettings } from '../db/settings';
 import { scheduleExpiryNotifications, getExpiryAlertData } from '../utils/notifications';
 import BarcodeScanner from '../components/BarcodeScanner';
 import EmptyState from '../components/EmptyState';
 import FadeInView from '../components/FadeInView';
 
-export default function InventoryScreen() {
+export default function InventoryScreen({ route, navigation }) {
+    const categoryParam = route?.params?.category || 'All Categories';
     const [products, setProducts] = useState([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [refreshing, setRefreshing] = useState(false);
@@ -40,7 +42,42 @@ export default function InventoryScreen() {
     const [sortByExpiry, setSortByExpiry] = useState(false);
     const [filterLowStock, setFilterLowStock] = useState(false);
     const [expiryAlertDays, setExpiryAlertDays] = useState(30);
+    const [lowStockAlertQty, setLowStockAlertQty] = useState(10);
     const alertShownRef = useRef(false);
+    const [showRestockScanner, setShowRestockScanner] = useState(false);
+    const [availableCategories, setAvailableCategories] = useState([]);
+
+    // // Open add modal if requested from Categories Screen
+    // React.useEffect(() => {
+    //     if (route?.params?.openAddModal) {
+    //         setShowProductForm(true);
+    //         navigation.setParams({ openAddModal: false });
+    //     }
+    // }, [route?.params?.openAddModal]);
+
+    // Open scanner if requested from Categories Screen
+    React.useEffect(() => {
+        if (route?.params?.openScanner) {
+            setShowScanner(true);
+            navigation.setParams({ openScanner: false });
+        }
+    }, [route?.params?.openScanner]);
+
+    // Open restock scanner if requested from Categories Screen
+    React.useEffect(() => {
+        if (route?.params?.openRestock) {
+            setShowRestockScanner(true);
+            navigation.setParams({ openRestock: false });
+        }
+    }, [route?.params?.openRestock]);
+
+    // Handle initial search from Categories Screen
+    React.useEffect(() => {
+        if (route?.params?.initialSearch !== undefined) {
+            setSearchQuery(route.params.initialSearch);
+            navigation.setParams({ initialSearch: undefined });
+        }
+    }, [route?.params?.initialSearch]);
 
     // Product form state
     const [formData, setFormData] = useState({
@@ -53,16 +90,21 @@ export default function InventoryScreen() {
         quantity: '',
         unit: 'pcs',
         expiry_date: '',
+        category: '',
     });
 
     const loadProducts = useCallback(async () => {
         try {
-            const data = await getAllProducts(searchQuery, sortByExpiry, filterLowStock);
+            const catFilter = (categoryParam === 'All Categories' || categoryParam === 'All Products') ? '' : categoryParam;
+            const data = await getAllProducts(searchQuery, sortByExpiry, filterLowStock, catFilter);
             setProducts(data);
+            
+            const cats = await getAllCategories();
+            setAvailableCategories(cats.filter(c => c.name !== 'Other'));
         } catch (error) {
             console.error('Load products error:', error);
         }
-    }, [searchQuery, sortByExpiry, filterLowStock]);
+    }, [searchQuery, sortByExpiry, filterLowStock, categoryParam]);
 
     // Load settings for expiry alert threshold
     const loadSettings = useCallback(async () => {
@@ -70,6 +112,7 @@ export default function InventoryScreen() {
             const settings = await getSettings();
             if (settings) {
                 setExpiryAlertDays(settings.expiry_alert_days || 30);
+                setLowStockAlertQty(settings.low_stock_alert_qty ?? 10);
             }
         } catch (e) {
             // ignore
@@ -118,7 +161,7 @@ export default function InventoryScreen() {
         setFormData({
             name: '', barcode: '', custom_code: '',
             buying_price: '', selling_price: '', min_selling_price: '',
-            quantity: '', unit: 'pcs', expiry_date: '',
+            quantity: '', unit: 'pcs', expiry_date: '', category: '',
         });
         setEditingProduct(null);
         setScannedBarcode('');
@@ -140,6 +183,7 @@ export default function InventoryScreen() {
                 quantity: String(existing.quantity),
                 unit: existing.unit || 'pcs',
                 expiry_date: existing.expiry_date || '',
+                category: existing.category || '',
             });
             setShowProductForm(true);
         } else {
@@ -147,6 +191,27 @@ export default function InventoryScreen() {
             resetForm();
             setFormData(prev => ({ ...prev, barcode }));
             setShowProductForm(true);
+        }
+    };
+
+    const handleRestockScan = async (barcode) => {
+        setShowRestockScanner(false);
+        try {
+            const product = await getProductByBarcode(barcode);
+            if (!product) {
+                Alert.alert(
+                    'Product Not Found',
+                    `No product found for "${barcode}".\nAdd it first via the scan button below.`,
+                    [{ text: 'OK' }]
+                );
+                return;
+            }
+            setSelectedProduct(product);
+            setStockQty('');
+            setStockExpiryDate('');
+            setShowAddStock(true);
+        } catch (err) {
+            Alert.alert('Error', 'Could not look up product. Please try again.');
         }
     };
 
@@ -180,6 +245,8 @@ export default function InventoryScreen() {
             } else {
                 await createProduct(formData);
                 Alert.alert('Created', 'Product added successfully');
+                // Navigate back to categories screen as requested for new products
+                navigation.navigate('InventoryCategories');
             }
             setShowProductForm(false);
             resetForm();
@@ -278,6 +345,7 @@ export default function InventoryScreen() {
                         quantity: String(item.quantity),
                         unit: item.unit || 'pcs',
                         expiry_date: item.expiry_date || '',
+                        category: item.category || '',
                     });
                     setShowProductForm(true);
                 }}
@@ -293,11 +361,11 @@ export default function InventoryScreen() {
                     <Text style={styles.productPrice}>₹{item.selling_price.toFixed(2)}</Text>
                     <View style={[styles.stockBadge,
                     item.quantity <= 0 && styles.stockBadgeOut,
-                    item.quantity > 0 && item.quantity <= 10 && styles.stockBadgeLow,
+                    item.quantity > 0 && item.quantity <= lowStockAlertQty && styles.stockBadgeLow,
                     ]}>
                         <Text style={[styles.stockText,
                         item.quantity <= 0 && styles.stockTextOut,
-                        item.quantity > 0 && item.quantity <= 10 && styles.stockTextLow,
+                        item.quantity > 0 && item.quantity <= lowStockAlertQty && styles.stockTextLow,
                         ]}>
                             {item.quantity} {item.unit}
                         </Text>
@@ -333,11 +401,14 @@ export default function InventoryScreen() {
         );
     };
 
-    if (showScanner) {
+    if (showScanner || showRestockScanner) {
         return (
             <BarcodeScanner
-                onScan={handleScanResult}
-                onClose={() => setShowScanner(false)}
+                onScan={showRestockScanner ? handleRestockScan : handleScanResult}
+                onClose={() => {
+                    setShowScanner(false);
+                    setShowRestockScanner(false);
+                }}
                 continuous={false}
             />
         );
@@ -347,8 +418,20 @@ export default function InventoryScreen() {
         <SafeAreaView style={styles.container} edges={['top']}>
             {/* Header */}
             <View style={styles.header}>
-                <Text style={styles.headerTitle}>Inventory</Text>
-                <Text style={styles.productCount}>{products.length} products</Text>
+                <View style={{ flex: 1 }}>
+                    <Text style={styles.headerTitle} numberOfLines={1}>{categoryParam}</Text>
+                </View>
+                <View style={styles.headerRight}>
+                    <TouchableOpacity
+                        style={styles.restockScanBtn}
+                        onPress={() => setShowRestockScanner(true)}
+                        activeOpacity={0.75}
+                    >
+                        <Ionicons name="scan-outline" size={16} color={COLORS.accent} />
+                        <Text style={styles.restockScanBtnText}>Restock</Text>
+                    </TouchableOpacity>
+                    <Text style={styles.productCount}>{products.length} products</Text>
+                </View>
             </View>
 
             {/* Search and Filters */}
@@ -451,7 +534,33 @@ export default function InventoryScreen() {
                 }
             />
 
-            {/* FAB Button */}
+            {/* <TouchableOpacity
+                style={styles.fab}
+                onPress={() => setShowScanner(true)}
+            >
+                <Ionicons name="scan" size={24} color={COLORS.textOnPrimary} />
+            </TouchableOpacity> */}
+
+            {/* <View style={{ position: 'absolute', bottom: SPACING.xl, right: SPACING.lg, alignItems: 'center' }}>
+                <TouchableOpacity
+                    style={[styles.fab, { position: 'relative', bottom: 0, right: 0, marginBottom: SPACING.md, backgroundColor: COLORS.accent, width: 48, height: 48, borderRadius: 24, justifyContent: 'center' }]}
+                    onPress={() => setShowScanner(true)}
+                >
+                    <Ionicons name="scan" size={24} color={COLORS.textOnPrimary} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                    style={[styles.fab, { position: 'relative', bottom: 0, right: 0 }]}
+                    onPress={() => {
+                        resetForm();
+                        setShowProductForm(true);
+                    }}
+                >
+                    <Ionicons name="add" size={32} color={COLORS.textOnPrimary} />
+                </TouchableOpacity>
+            </View> */}
+
+            {/* Reverted to Scan Only FAB per user request */}
             <TouchableOpacity
                 style={styles.fab}
                 onPress={() => setShowScanner(true)}
@@ -479,9 +588,51 @@ export default function InventoryScreen() {
                         </View>
 
                         <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
-                            <FormInput label="Product Name *" value={formData.name} onChangeText={(v) => setFormData({ ...formData, name: v })} placeholder="Enter product name" />
                             <FormInput label="Barcode" value={formData.barcode} onChangeText={(v) => setFormData({ ...formData, barcode: v })} placeholder="Scanned or manual barcode" />
+                            <FormInput label="Product Name *" value={formData.name} onChangeText={(v) => setFormData({ ...formData, name: v })} placeholder="Enter product name" />
                             <FormInput label="Custom Code" value={formData.custom_code} onChangeText={(v) => setFormData({ ...formData, custom_code: v })} placeholder="Custom product code" />
+
+                            <View style={styles.formGroup}>
+                                <Text style={styles.formLabel}>Category</Text>
+                                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.unitChipsContainer}>
+                                    <TouchableOpacity
+                                        style={[
+                                            styles.unitChip,
+                                            formData.category === 'Other' && styles.unitChipSelected,
+                                            { marginBottom: SPACING.xs }
+                                        ]}
+                                        onPress={() => setFormData({ ...formData, category: 'Other' })}
+                                    >
+                                        <Text style={[
+                                            styles.unitChipText,
+                                            formData.category === 'Other' && styles.unitChipTextSelected,
+                                        ]}>Other</Text>
+                                    </TouchableOpacity>
+                                    {availableCategories.map((cat) => (
+                                        <TouchableOpacity
+                                            key={cat.name}
+                                            style={[
+                                                styles.unitChip,
+                                                formData.category === cat.name && styles.unitChipSelected,
+                                                { marginBottom: SPACING.xs }
+                                            ]}
+                                            onPress={() => setFormData({ ...formData, category: cat.name })}
+                                        >
+                                            <Text style={[
+                                                styles.unitChipText,
+                                                formData.category === cat.name && styles.unitChipTextSelected,
+                                            ]}>{cat.name}</Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </ScrollView>
+                                <TextInput
+                                    style={[styles.formInput, { marginTop: SPACING.xs }]}
+                                    value={formData.category}
+                                    onChangeText={(v) => setFormData({ ...formData, category: v })}
+                                    placeholder="Or type custom category..."
+                                    placeholderTextColor={COLORS.textTertiary}
+                                />
+                            </View>
 
                             <View style={styles.formRow}>
                                 <View style={{ flex: 1 }}>
@@ -681,6 +832,27 @@ const styles = StyleSheet.create({
         paddingHorizontal: SPACING.xl,
         paddingVertical: SPACING.lg,
     },
+    headerRight: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: SPACING.md,
+    },
+    restockScanBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: SPACING.xs,
+        backgroundColor: COLORS.accentSoft,
+        paddingHorizontal: SPACING.md,
+        paddingVertical: SPACING.xs + 2,
+        borderRadius: BORDER_RADIUS.full,
+        borderWidth: 1,
+        borderColor: COLORS.accent,
+    },
+    restockScanBtnText: {
+        fontSize: FONT_SIZE.xs,
+        fontWeight: FONT_WEIGHT.bold,
+        color: COLORS.accentDark,
+    },
     headerTitle: {
         fontSize: FONT_SIZE.xxl,
         fontWeight: FONT_WEIGHT.extrabold,
@@ -710,6 +882,37 @@ const styles = StyleSheet.create({
         fontSize: FONT_SIZE.body,
         color: COLORS.textPrimary,
         paddingVertical: SPACING.sm,
+    },
+    categoryTabsContainer: {
+        paddingVertical: SPACING.sm,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.border,
+        backgroundColor: COLORS.surface,
+    },
+    categoryTabsContent: {
+        paddingHorizontal: SPACING.xl,
+        gap: SPACING.sm,
+    },
+    categoryTabChip: {
+        paddingHorizontal: SPACING.md,
+        paddingVertical: SPACING.xs + 2,
+        borderRadius: BORDER_RADIUS.full,
+        backgroundColor: COLORS.background,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+    },
+    categoryTabChipActive: {
+        backgroundColor: COLORS.primary,
+        borderColor: COLORS.primary,
+    },
+    categoryTabText: {
+        fontSize: FONT_SIZE.sm,
+        fontWeight: FONT_WEIGHT.medium,
+        color: COLORS.textSecondary,
+    },
+    categoryTabTextActive: {
+        color: COLORS.textOnPrimary,
+        fontWeight: FONT_WEIGHT.bold,
     },
     filterRow: {
         flexDirection: 'row',
