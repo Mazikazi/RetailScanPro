@@ -151,10 +151,10 @@ export async function getDailyAnalytics(days = 7) {
             COALESCE(SUM(t.discount_total), 0) as discount,
             COUNT(*) as orders
         FROM transactions t
-        WHERE t.created_at >= datetime('now', '-${days} days', 'localtime')
+        WHERE t.created_at >= datetime('now', '-' || ? || ' days', 'localtime')
         GROUP BY date(t.created_at)
         ORDER BY day DESC
-    `);
+    `, [days]);
 
     // Cost per day
     const costRows = await db.getAllAsync(`
@@ -164,9 +164,9 @@ export async function getDailyAnalytics(days = 7) {
         FROM transaction_items ti
         JOIN transactions t ON ti.transaction_id = t.id
         LEFT JOIN products p ON ti.product_id = p.id
-        WHERE t.created_at >= datetime('now', '-${days} days', 'localtime')
+        WHERE t.created_at >= datetime('now', '-' || ? || ' days', 'localtime')
         GROUP BY date(t.created_at)
-    `);
+    `, [days]);
 
     const costMap = {};
     for (const row of costRows) {
@@ -192,10 +192,10 @@ export async function getMonthlyAnalytics(months = 6) {
             COALESCE(SUM(t.discount_total), 0) as discount,
             COUNT(*) as orders
         FROM transactions t
-        WHERE t.created_at >= datetime('now', '-${months} months', 'localtime')
+        WHERE t.created_at >= datetime('now', '-' || ? || ' months', 'localtime')
         GROUP BY strftime('%Y-%m', t.created_at)
         ORDER BY month DESC
-    `);
+    `, [months]);
 
     const costRows = await db.getAllAsync(`
         SELECT
@@ -204,9 +204,9 @@ export async function getMonthlyAnalytics(months = 6) {
         FROM transaction_items ti
         JOIN transactions t ON ti.transaction_id = t.id
         LEFT JOIN products p ON ti.product_id = p.id
-        WHERE t.created_at >= datetime('now', '-${months} months', 'localtime')
+        WHERE t.created_at >= datetime('now', '-' || ? || ' months', 'localtime')
         GROUP BY strftime('%Y-%m', t.created_at)
-    `);
+    `, [months]);
 
     const costMap = {};
     for (const row of costRows) {
@@ -240,10 +240,10 @@ export async function getProductSalesInsights(timeframe = 'week') {
         FROM transaction_items ti
         JOIN transactions t ON ti.transaction_id = t.id
         LEFT JOIN products p ON ti.product_id = p.id
-        WHERE t.created_at >= datetime('now', '-${days} days', 'localtime')
+        WHERE t.created_at >= datetime('now', '-' || ? || ' days', 'localtime')
         GROUP BY ti.product_id, ti.product_name, p.quantity, p.category
         ORDER BY sold_qty DESC
-    `);
+    `, [days]);
     
     return rows;
 }

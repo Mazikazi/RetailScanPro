@@ -181,7 +181,7 @@ async function runMigrations(database) {
     'Snacks and Namkeen'
   ];
   for (const cat of defaultCategories) {
-    await database.execAsync(`INSERT OR IGNORE INTO categories (name) VALUES ('${cat}');`);
+    await database.runAsync('INSERT OR IGNORE INTO categories (name) VALUES (?)', [cat]);
   }
 
   // Backfill existing unique categories from products into the new categories table
