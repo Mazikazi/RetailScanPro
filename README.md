@@ -125,6 +125,4 @@ This project is optimized for building native binaries (`.apk` / `.aab` for Andr
 
 ---
 
-## 📄 License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
